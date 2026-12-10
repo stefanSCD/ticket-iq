@@ -69,3 +69,41 @@ describe("http client", () => {
     expect(err.retryable).toBe(true);
   });
 });
+
+describe("http client session commands", () => {
+  const receipt = (action: string) => ({ ok: true, command_id: "c1", session_id: "s 1", accepted_version: 3, action, replayed: false });
+  const sent = async (cmd: Parameters<ReturnType<typeof createHttpClient>["sendCommand"]>[0], action: string) => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(json(receipt(action), 202));
+    await createHttpClient("/api/v1", fetchMock).sendCommand(cmd);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    return { url, body: JSON.parse(init!.body as string) as Record<string, unknown> };
+  };
+  const base = { commandId: "c1", sessionId: "s 1", expectedVersion: 3 };
+
+  it("sends each command to its route with the persisted id and version", async () => {
+    const common = { contract_version: "1.0", command_id: "c1", expected_session_version: 3 };
+    expect(await sent({ ...base, action: "send_message", message: { kind: "clarification_answer", questionId: "q1", text: "hi" } }, "send_message")).toEqual({
+      url: "/api/v1/sessions/s%201/messages", body: { ...common, kind: "clarification_answer", question_id: "q1", text: "hi" },
+    });
+    expect((await sent({ ...base, action: "send_message", message: { kind: "comment", text: "yes" } }, "send_message")).body).toEqual({ ...common, kind: "comment", text: "yes" });
+    expect(await sent({ ...base, action: "request_revision", proposalId: "p1", text: "SMS" }, "request_revision")).toEqual({
+      url: "/api/v1/sessions/s%201/revisions", body: { ...common, proposal_id: "p1", text: "SMS" },
+    });
+    expect(await sent({ ...base, action: "approve", proposalId: "p1" }, "approve")).toEqual({
+      url: "/api/v1/sessions/s%201/approvals", body: { ...common, proposal_id: "p1" },
+    });
+    expect(await sent({ ...base, action: "revoke", approvalId: "a/1" }, "revoke")).toEqual({
+      url: "/api/v1/sessions/s%201/approvals/a%2F1/revoke", body: common,
+    });
+    expect(await sent({ ...base, action: "reanalyze" }, "reanalyze")).toEqual({ url: "/api/v1/sessions/s%201/reanalyze", body: common });
+  });
+
+  it("sends an identical body on every retry", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError("offline")).mockResolvedValueOnce(json(receipt("approve"), 202));
+    const client = createHttpClient("/api/v1", fetchMock);
+    const cmd = { ...base, action: "approve", proposalId: "p1" } as const;
+    await expect(client.sendCommand(cmd)).rejects.toMatchObject({ code: "NETWORK_ERROR" });
+    await client.sendCommand(cmd);
+    expect(fetchMock.mock.calls[0]![1]!.body).toBe(fetchMock.mock.calls[1]![1]!.body);
+  });
+});

@@ -194,3 +194,49 @@ describe("expired authentication and errors", () => {
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("could not complete the request"));
   });
 });
+
+describe("progress and command retry in the application", () => {
+  const sessionReady = async (user: ReturnType<typeof userEvent.setup>, scenario = "refinement") => {
+    openAt(`/sessions/session-001?scenario=${scenario}`);
+    render(<App />);
+    await screen.findByText("Analyzing");
+    await user.click(screen.getByRole("button", { name: /Next snapshot/ }));
+    await screen.findByText("Waiting for your answer");
+  };
+  const receipts = () => JSON.parse(window.sessionStorage.getItem("ticketiq.mock.receipts") ?? "{}") as Record<string, unknown>;
+  const pending = () => JSON.parse(window.sessionStorage.getItem("ticketiq.pendingCommands") ?? "{}") as Record<string, unknown>;
+
+  it("shows analysis progress while the backend works", async () => {
+    openAt("/sessions/session-001?scenario=refinement");
+    render(<App />);
+    expect(await screen.findByText(/Analysis is running/)).toBeInTheDocument();
+  });
+
+  it("enables re-analysis only from the server's flag", async () => {
+    openAt("/sessions/session-001?scenario=refinement");
+    render(<App />);
+    await screen.findByText("Analyzing");
+    expect(screen.getByRole("button", { name: "Re-run the analysis" })).toBeDisabled();
+  });
+
+  it("stale tab: an action based on an old version is refused, the server state is reloaded, nothing is resent", async () => {
+    const user = userEvent.setup();
+    await sessionReady(user);
+    // Another tab (or the agent) moves the backend on while this tab still shows version 2.
+    // The mock keeps its position in sessionStorage; the event poll is idle, so this tab is stale.
+    window.sessionStorage.setItem("ticketiq.mock.index.refinement", "2");
+    await user.click(screen.getByRole("button", { name: "Re-run the analysis" }));
+    expect(await screen.findByText(/changed since you last saw it/)).toBeInTheDocument();
+    expect(await screen.findByText("Proposal ready for review")).toBeInTheDocument(); // fresh state loaded
+    expect(Object.keys(receipts())).toHaveLength(0); // the refused action was not repeated with the new version
+    expect(Object.keys(pending())).toHaveLength(0);
+  });
+
+  it("accepts re-analysis once and shows the new state", async () => {
+    const user = userEvent.setup();
+    await sessionReady(user);
+    await user.click(screen.getByRole("button", { name: "Re-run the analysis" }));
+    await waitFor(() => expect(Object.keys(receipts())).toHaveLength(1));
+    expect(Object.keys(pending())).toHaveLength(0);
+  });
+});

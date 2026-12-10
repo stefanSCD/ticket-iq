@@ -30,6 +30,7 @@ Implemented so far:
 
 - **FE-01:** application shell, generated API types, contract validation, live and mock clients, container configuration.
 - **FE-02:** ticket selection, session restoration after refresh, display of the reviewed ticket and version, and server-driven action availability.
+- **FE-03:** durable event polling and reconciliation, persisted command IDs for every session command, stale-state handling, and progress and failure display.
 
 The question, evidence, proposal and approval screens are separate tickets. `SessionPage` shows the assessment summary only.
 
@@ -98,7 +99,12 @@ src/api/mock/mockClient.ts      fixture-backed client built from examples.json
 src/router.ts                   History-API routes: / and /sessions/:id
 src/session/createSession.ts    create-or-resume logic with a persisted command_id
 src/session/pendingCreate.ts    sessionStorage record of an unresolved create command (IDs only)
-src/session/useSession.ts       loads a session by ID; polls while the backend is working
+src/session/useSession.ts       loads a session by ID and keeps it reconciled by polling events
+src/session/sync.ts             one reconciliation round: cursors, dedupe, ordering, resync
+src/session/commands.ts         durable command identity: prepare, deliver, resume, outcomes
+src/session/pendingCommands.ts  sessionStorage record of the unresolved command per session
+src/session/outcome.ts          which failures prove a command was refused vs. leave it unknown
+src/session/useCommand.ts       React hook over commands.ts (replays on mount, tracks outcome)
 src/api/errorText.ts            actionable wording per error code and context
 src/components/                 shell, ticket picker, session page, ticket details, ADF renderer, action list
 ```
@@ -117,7 +123,7 @@ Contract files are the source of truth and are never copied. Changing the schema
 - If the page is refreshed mid-request, the home page replays the stored command ("Resuming your earlier request…") and then opens the session. A refresh never creates a second analysis.
 - Choosing a different ticket starts a new command.
 
-**What is shown.** The session page shows the project, ticket key, workflow state and session version. It also shows the ticket as the agent reviewed it: key, title, status, labels, last-updated time, the **reviewed version** (an opaque string), and the description and acceptance criteria. Those two are Atlassian Document Format; they are rendered as plain text content only (no HTML, no links), and unknown nodes keep their text. Unconfigured or unreadable acceptance-criteria fields are explained rather than shown as empty. While `ticket` is `null` (analysis just started), the page says it is loading the ticket and re-reads the session every 2 seconds. An older snapshot never replaces a newer one, and if a refresh fails the last good snapshot stays visible with a warning. Durable event polling comes in a later ticket.
+**What is shown.** The session page shows the project, ticket key, workflow state and session version. It also shows the ticket as the agent reviewed it: key, title, status, labels, last-updated time, the **reviewed version** (an opaque string), and the description and acceptance criteria. Those two are Atlassian Document Format; they are rendered as plain text content only (no HTML, no links), and unknown nodes keep their text. Unconfigured or unreadable acceptance-criteria fields are explained rather than shown as empty. While `ticket` is `null` (analysis just started), the page says it is loading the ticket and re-reads the session every 2 seconds. An older snapshot never replaces a newer one, and if a refresh fails the last good snapshot stays visible with a warning. Since FE-03 the page keeps itself current by polling events (below).
 
 **Ownership and actions.** Ownership is enforced by the backend: it derives the user from the session cookie, and a session that is unknown or belongs to someone else returns the same `404 NOT_FOUND_OR_INACCESSIBLE`. The UI shows one message for both cases and never echoes the requested ID. Which actions are available (answer, revise, approve, revoke, re-analyze) comes only from the server's `actions` flags, listed as text ("available" or "not available now"). The browser does not infer permissions from the state or verdict. The action buttons arrive with later tickets and will read the same flags.
 
@@ -132,6 +138,41 @@ Contract files are the source of truth and are never copied. Changing the schema
 | `UNAUTHENTICATED` | "Your sign-in has expired", plus how to recover. No mutating form is shown. |
 | 429 / 503 / network | The message and a retry control; for a create request, a note that retrying will not start a second analysis. |
 
+## Progress polling and reconciliation (FE-03)
+
+**Cursors.** `GET /sessions/{id}` returns a snapshot with `last_event_sequence` and `last_message_sequence`. Each poll asks `GET /events?after=<event cursor>`. The cursor starts at the snapshot's value and only moves forward.
+
+**One round** (`session/sync.ts`):
+
+1. Read events after the cursor, following `has_more` (100 per page).
+2. Drop events that are duplicates (sequence at or below the cursor), out of order within a page (sorted by sequence), or from another session. Gaps are fine; no sequence is assumed to exist.
+3. If any new event arrived, re-read the snapshot. Events are only invalidation notices, so state is never built from them. If the transcript moved (a `message.created` event, or `last_message_sequence` ahead of the message cursor) the new message pages are fetched.
+4. Messages are merged by sequence. An existing message is never replaced: the transcript is append-only.
+
+**Out-of-order and stale responses.** A snapshot older than the displayed one is ignored. Command receipts are never applied to the display, so a replayed receipt (which carries the originally accepted version) cannot roll the page back.
+
+**Reconnect and resync.** The first load, or any time the log cannot be trusted, does the full sequence: snapshot, transcript pages, then events from the snapshot's cursor. The page falls back to that when the server rejects the cursor (`INVALID_REQUEST`, a cursor beyond its log) or when `next_after` goes backwards. The tab also syncs at once when the browser comes back online or the tab becomes visible, so a stale tab catches up without waiting for its timer.
+
+**Intervals.** 2 s while the session is `analyzing` or `saving` (contract: about 1 to 2 s), 10 s while waiting for the author or in `blocked`/`failed`, 30 s once `updated` or `complete`. A failed round keeps the last good state, shows a warning, and backs off (the server's `retry_after_seconds`, else 2 s doubling to 30 s). Errors that retrying cannot fix (expired sign-in, session gone, contract violation) stop the timer; "Try again" or a focus/online event restarts it. Concurrent triggers are collapsed into one request in flight plus one follow-up.
+
+**Not yet done:** loading the current proposal on reconnect belongs to the proposal-review ticket; the hook already exposes `messages` and the event `activity` for it.
+
+## Command identity and retries (FE-03)
+
+Every command on a session (answer or comment, revision, approval, revoke, re-analysis) goes through `session/commands.ts`:
+
+1. `prepareCommand` creates the `command_id` **and stores the whole command** (`sessionStorage`, one per session) *before* anything is sent. The stored copy includes the exact body, `expected_session_version` and any text the author wrote, because a retry must be identical. It never holds credentials or ticket content.
+2. Repeating the same action (double click, retry, resubmit after refresh) returns the stored command with its original ID. A **different** action while one is unresolved is refused with `PendingCommandError` rather than risking a duplicate; the user retries the stored one first.
+3. `deliver` sends it and records what is known:
+   - **accepted** (including `replayed: true`): the command is forgotten.
+   - **unconfirmed** (network error, 5xx, 429, 401): the command is **kept** and shown as "could not confirm"; "Check again" and a page refresh both replay it unchanged. The backend checks receipts before the version, so a retry that was in fact accepted still succeeds after the session moved on.
+   - **rejected** (other 4xx): the server refused it, so it is forgotten. For stale-state conflicts (`SESSION_VERSION_CONFLICT`, `PROPOSAL_STALE`, `INVALID_STATE`, `QUESTION_NOT_OPEN`, `APPROVAL_IN_PROGRESS`, `TARGET_BLOCKED`) the page reloads server state and tells the user to review it. The action is **never** re-sent with the new version automatically; the user decides again, and that is a new command.
+4. `useCommand(client, sessionId, onSettled)` wraps this for components and replays an unresolved command on mount. `ActionControls` is its first user (re-analysis, which needs no extra input). The answer, revision and approval forms of later tickets call the same hook.
+
+Mutating controls follow the backend's `actions` flags and are disabled while a command is unconfirmed or the last refresh failed (state uncertain).
+
+**Progress and failures.** `ProgressPanel` shows the working state, the save stage, `last_error` (also `save.error`) with its code, blocking reasons, whether the server allows re-analysis, and recent durable events. An unknown save is described as being reconciled and is never offered for retry.
+
 ## Mock mode
 
 `npm run dev:mock` needs no running service. It reads the named scenarios in `src/contracts/frontend-agent/examples.json` (`refinement`, `revision`, `conflicting_evidence`, `insufficient_evidence`, `unknown_outcome`, `recovery_success`, `evidence_refresh` and others) and validates every payload before returning it. Choose a scenario with the picker or `?scenario=<name>`, for example `/?scenario=conflicting_evidence`.
@@ -143,7 +184,7 @@ Contract files are the source of truth and are never copied. Changing the schema
 - Opening a ticket whose key starts with `MISSING-` returns a 404, as an unknown or inaccessible ticket would. Any session ID other than the scenario's own also returns 404.
 - The mock behaves like a durable backend: its snapshot position and the `command_id` receipts it has seen live in `sessionStorage`, so a refresh restores the same session and a replayed `command_id` is answered with `replayed: true` instead of starting a new analysis. A new analysis starts again at the first snapshot (`analyzing`; the ticket appears after **Next snapshot**).
 - Scenarios that have only POST or detail fixtures (`revocation`, `author_decision`, `document_read`, `reanalyze`) are not listed, because the shell cannot display them without a session snapshot. Later tickets add them through the commands they implement.
-- Of the commands, the mock implements only session creation (with idempotency). Messages, revisions and approvals belong to the tickets that add those actions.
+- The mock accepts every session command with durable receipts: a replayed `command_id` returns `replayed: true` even after the version moved on, a changed body returns `COMMAND_CONFLICT`, a stale `expected_session_version` returns `SESSION_VERSION_CONFLICT`, and an action whose flag is false returns `INVALID_STATE`. Its event log is derived from the snapshots (one strictly increasing `session.changed` event per change), its transcript from the scenario's message pages. `dropNextCommandResponse()` simulates a lost response.
 
 ## Shell behavior
 
@@ -154,15 +195,16 @@ Contract files are the source of truth and are never copied. Changing the schema
 
 ## Tests
 
-`npm test` runs 86 tests:
+`npm test` covers:
 
 - every contract fixture validates against its named schema definition, and malformed payloads are rejected;
-- the HTTP client sends the CSRF token only on POST, uses the cookie session, sends no `Authorization` header, passes the caller's `command_id` through unchanged, and maps error responses, network failures, and contract violations;
-- create-or-resume logic: selection validation; the command is cleared on a receipt or a definitive refusal and kept after a network failure or an expired sign-in; a retry reuses its `command_id`;
-- the session hook: load by ID, polling while analyzing, older snapshots ignored, last good snapshot kept after a failed refresh;
-- ADF rendering: markup in document text stays text; unknown nodes keep their text; links are not rendered;
-- the application: initial loading and empty state, ticket selection with the reviewed fields and version, keyboard-only use, invalid and unknown tickets, restoration after a refresh (same session, same backend position, no new command), replay of an unresolved create command, no leak for foreign session IDs, server-driven action availability, and expired authentication.
+- the HTTP client: CSRF only on POST, cookie session, no `Authorization` header, `command_id` passed through unchanged, error and contract-violation mapping;
+- create-or-resume logic for sessions (as FE-02);
+- **reconciliation** (`sync.test.ts`): cursor start, paging, duplicate and shuffled events, foreign events, older snapshots ignored, append-only transcript, failed polls leaving state intact, rejected or backwards cursors falling back to resync, fresh browser;
+- **the polling hook**: intervals by state, backoff and `retry_after`, stopping on permanent errors, immediate sync on `online`, no concurrent requests;
+- **commands** (`commands.test.ts`): stable IDs for repeated actions, refusal of a different action while one is pending, lost responses with refresh and replay (one save), identical retries, replay after the version moved, kept vs. forgotten outcomes, stale conflicts never resent;
+- **components and application**: action flags, uncertainty lock, lost response and refresh replay, stale browser tab, failed/unknown/blocked progress display, ADF rendering, ticket selection, restoration, ownership and expired sign-in.
 
 ## Not done yet
 
-Evidence, question, proposal, approval, revision, and recovery screens; durable event and message polling; idempotency for commands other than session creation; stale-version handling. Those are the next frontend tickets. The Agent service does not exist yet, so live mode has been tested only against a fake `fetch`.
+Evidence, question, proposal, approval, revision, and recovery screens (the command layer they need is in place); transcript display; loading the current proposal on reconnect. Those are the next frontend tickets. The Agent service does not exist yet, so live mode has been tested only against a fake `fetch`.

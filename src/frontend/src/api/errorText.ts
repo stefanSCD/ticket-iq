@@ -33,6 +33,17 @@ export function describeError(error: unknown, context: ErrorContext = "general")
       return { message: "That ticket key is not valid.", hint: "Enter a key such as TN-123 and try again." };
     case "COMMAND_CONFLICT":
       return { message: "That request conflicts with an earlier one.", hint: "Reload the page to see the current state." };
+    case "SESSION_VERSION_CONFLICT":
+    case "PROPOSAL_STALE":
+    case "INVALID_STATE":
+    case "QUESTION_NOT_OPEN":
+      return {
+        message: "This session changed since you last saw it, so your action was not applied.",
+        hint: "The latest state has been loaded. Review it, then repeat the action if it still applies.",
+      };
+    case "APPROVAL_IN_PROGRESS":
+    case "TARGET_BLOCKED":
+      return { message: "A save is already in progress or being reconciled for this ticket.", hint: "Nothing was changed. This page shows its progress." };
     case "RATE_LIMITED":
       return { message: "Too many requests.", hint: "Wait a moment before retrying." };
     case "SERVICE_UNAVAILABLE":

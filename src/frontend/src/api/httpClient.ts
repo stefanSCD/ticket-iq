@@ -86,6 +86,27 @@ export function createHttpClient(base: string = config.apiBase, fetchImpl: typeo
       };
       return request("CommandReceipt", "POST", "/sessions", body);
     },
+    sendCommand(cmd) {
+      const base = { contract_version: "1.0" as const, command_id: cmd.commandId, expected_session_version: cmd.expectedVersion };
+      const root = `/sessions/${enc(cmd.sessionId)}`;
+      switch (cmd.action) {
+        case "send_message":
+          return request("CommandReceipt", "POST", `${root}/messages`, {
+            ...base,
+            kind: cmd.message.kind,
+            ...(cmd.message.kind === "clarification_answer" ? { question_id: cmd.message.questionId } : {}),
+            text: cmd.message.text,
+          });
+        case "request_revision":
+          return request("CommandReceipt", "POST", `${root}/revisions`, { ...base, proposal_id: cmd.proposalId, text: cmd.text });
+        case "approve":
+          return request("CommandReceipt", "POST", `${root}/approvals`, { ...base, proposal_id: cmd.proposalId });
+        case "revoke":
+          return request("CommandReceipt", "POST", `${root}/approvals/${enc(cmd.approvalId)}/revoke`, base);
+        case "reanalyze":
+          return request("CommandReceipt", "POST", `${root}/reanalyze`, base);
+      }
+    },
     getSession: (id) => request("SessionResponse", "GET", `/sessions/${enc(id)}`),
     getMessages: (id, after, limit) => request("MessagePage", "GET", `/sessions/${enc(id)}/messages${page(after, limit)}`),
     getEvents: (id, after, limit) => request("EventPage", "GET", `/sessions/${enc(id)}/events${page(after, limit)}`),

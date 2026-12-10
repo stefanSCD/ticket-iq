@@ -5,6 +5,8 @@ import type { SessionView } from "../api/generated/contract";
 import { navigate } from "../router";
 import { useSession } from "../session/useSession";
 import { ActionAvailability } from "./ActionAvailability";
+import { ActionControls } from "./ActionControls";
+import { ProgressPanel } from "./ProgressPanel";
 import { ErrorState, LoadingState } from "./StateViews";
 import { TicketDetails } from "./TicketDetails";
 
@@ -28,7 +30,7 @@ const VERDICT_LABEL = {
 const startOver = () => navigate("/");
 
 export function SessionPage({ client, sessionId, reloadKey }: { client: AgentClient; sessionId: string; reloadKey: number }) {
-  const { state, refresh } = useSession(client, sessionId, reloadKey);
+  const { state, refresh, activity } = useSession(client, sessionId, reloadKey);
   const heading = useRef<HTMLHeadingElement>(null);
   const ready = state.status === "ready";
   useEffect(() => {
@@ -80,9 +82,9 @@ export function SessionPage({ client, sessionId, reloadKey }: { client: AgentCli
             {refreshText.message} {refreshText.hint} Showing the last known state.
           </p>
         )}
-        {session.last_error && <p role="alert">{session.last_error.message}</p>}
-        {session.save && <p>Save status: {session.save.stage.replace(/_/g, " ")}</p>}
       </section>
+
+      <ProgressPanel session={session} activity={activity} />
 
       {session.ticket ? (
         <TicketDetails ticket={session.ticket} />
@@ -97,6 +99,7 @@ export function SessionPage({ client, sessionId, reloadKey }: { client: AgentCli
         </section>
       )}
 
+      <ActionControls client={client} session={session} uncertain={!!refreshError} onSettled={refresh} />
       <ActionAvailability actions={session.actions} />
     </>
   );
