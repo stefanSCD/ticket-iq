@@ -12,7 +12,8 @@ import type {
 /** What the UI needs from the Agent API. Live and mock modes both implement it. */
 export interface AgentClient {
   bootstrap(): Promise<BootstrapResponse>;
-  createSession(projectRef: string, ticketSelector: string): Promise<CommandReceipt>;
+  /** Retries of the same action must pass the same `commandId` so the backend replays its receipt. */
+  createSession(projectRef: string, ticketSelector: string, commandId: string): Promise<CommandReceipt>;
   getSession(sessionId: string): Promise<SessionResponse>;
   getMessages(sessionId: string, after?: number, limit?: number): Promise<MessagePage>;
   getEvents(sessionId: string, after?: number, limit?: number): Promise<EventPage>;
