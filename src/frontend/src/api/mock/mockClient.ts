@@ -7,6 +7,7 @@ import type {
   ErrorInfo,
   ErrorResponse,
   Message,
+  ProposalResponse,
   SessionResponse,
 } from "../generated/contract";
 import { parseAs } from "../validate";
@@ -276,7 +277,12 @@ export function createMockClient(scenario: string, delayMs = 250): MockClient {
     },
     async getProposal(id, proposalId) {
       await wait();
-      return parseAs("ProposalResponse", find("ProposalResponse", `/sessions/${id}/proposals/${proposalId}`).payload);
+      const stored = parseAs<ProposalResponse>("ProposalResponse", find("ProposalResponse", `/sessions/${id}/proposals/${proposalId}`).payload);
+      // A proposal's content is immutable but its status follows the session: once the session moved
+      // on to another proposal (or none), a stored "current" proposal is no longer current.
+      const live = (snapshots[index]?.payload as SessionResponse | undefined)?.session.current_proposal_id ?? null;
+      if (stored.status === "current" && live !== proposalId) return { ...stored, status: live ? "superseded" : "invalidated" };
+      return stored;
     },
     async getCitation(id, citationId) {
       await wait();

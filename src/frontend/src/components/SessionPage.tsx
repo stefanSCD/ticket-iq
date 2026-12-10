@@ -9,6 +9,7 @@ import { ActionAvailability } from "./ActionAvailability";
 import { ActionControlsView } from "./ActionControls";
 import { AssessmentPanel } from "./AssessmentPanel";
 import { MessageForm } from "./MessageForm";
+import { ProposalReview } from "./ProposalReview";
 import { QuestionsPanel, sendBlockedReason } from "./QuestionsPanel";
 import { Transcript } from "./Transcript";
 import { ProgressPanel } from "./ProgressPanel";
@@ -92,6 +93,7 @@ export function SessionPage({ client, sessionId, reloadKey }: { client: AgentCli
       )}
 
       <AssessmentPanel client={client} session={session} messages={messages} />
+      <ProposalReview client={client} session={session} messages={messages} command={command} uncertain={!!refreshError} />
       <QuestionsPanel client={client} session={session} messages={messages} command={command} uncertain={!!refreshError} />
       <Transcript messages={messages} assessment={session.assessment} />
 

@@ -34,7 +34,9 @@ Implemented so far:
 
 - **FE-04:** assessment verdicts and blocking reasons, evidence (citations) before any proposal exists, clarification answers and comments, and the conversation transcript.
 
-The proposal and approval screens are separate tickets.
+- **FE-05:** exact proposal review (original beside replacement for every field), requirement provenance, revision requests, and the rule for when a proposal may be presented as approvable.
+
+The approval, revoke and recovery screens are separate tickets.
 
 ## Stack decision
 
@@ -111,7 +113,11 @@ src/api/errorText.ts            actionable wording per error code and context
 src/session/questions.ts        open/answered/superseded/follow-up classification and message validation
 src/session/useCitation.ts      loads stored citations; 404 means unavailable
 src/session/useCommandApi.ts    one command runner per session, with the control that started it
+src/session/proposal.ts         field changes, preview check, provenance resolution, approvability rules
+src/session/adf.ts              supported ADF nodes, unsupported-node detection, structural equality
+src/session/useProposals.ts     loads the current and earlier proposals and keeps their status fresh
 src/components/                 shell, ticket picker, session page, ticket details, ADF renderer, action list,
+                                proposal review,
                                 assessment, evidence, questions, message form, transcript
 ```
 
@@ -195,6 +201,30 @@ Mutating controls follow the backend's `actions` flags and are disabled while a 
 
 **Mock scenarios** added for these views (`api/mock/extraScenarios.ts`, built from the contract's refinement snapshot and validated against the schema): `ambiguous_answer` (ambiguous answer, focused follow-up, replaced question set), `missing_evidence` (unreadable specification and a revoked citation), `empty_citations`, and `author_decision_comment`. The contract's `conflicting_evidence` and `insufficient_evidence` scenarios cover conflicting documentation and an evidence gap. The mock steps to the next fixture snapshot when a command is accepted; it does not echo the text the user typed, so the transcript in mock mode shows the fixture's text. The component tests check the text actually sent.
 
+## Proposal review and revision (FE-05)
+
+**Source of truth.** The proposal is read from `GET /proposals/{id}` (`session/useProposals.ts`) and rendered from its stored `base`, `changes` and `preview`; nothing is rebuilt from chat text. Proposal content is immutable but its status is not, so every known proposal is read again whenever the session version changes. The IDs this tab has seen (identifiers only) are kept in `sessionStorage`, so an obsolete proposal can still be shown after a refresh.
+
+**Exact review** (`ProposalReview`, `session/proposal.ts`). For each of title, description and acceptance criteria the page shows *Changed*, *Added*, *Will be cleared*, *Unchanged* (collapsed) or *Listed, but identical to the original*, with the original and the replacement side by side. A cleared field says so explicitly. Rich text is rendered from the stored ADF (`AdfView`): headings, bullet, ordered and task lists, tables, panels, block quotes, code blocks, rules, marks (bold, italic, code, strike, underline, sub/superscript), mentions, emoji and status. A link shows its text and its address as plain text, never as a live link, so the address is not lost. Document text is only ever text content.
+
+**Provenance.** Every requirement lists its text, the fields it affects and its sources. A retrieved source is a numbered button ("Retrieved source 2") that moves focus to the full citation card below (excerpt, source, version and so on); search and document-read citations look the same. An author message is shown inline, with its exact stored text and its kind ("Your answer", "Your comment", "Your revision request"). When a revision replaces an earlier decision, the new proposal cites the replacing message and the earlier proposal keeps citing the earlier one; nothing is carried across.
+
+**When a proposal may be shown as approvable** (`assessApprovability`). The server's `can_approve` flag is necessary but never sufficient. The page says "Eligible for approval" only if all of these hold, and otherwise lists the reasons under "Not approvable":
+
+- the proposal's status is `current` and it is the session's `current_proposal_id`, and the session is `proposal_ready`;
+- the assessment is `ready`, with no open question and no blocking reason (a partial or draft proposal is never approvable);
+- the ticket version matches the one the proposal reviewed;
+- `preview` equals `base` with only `changes` replaced;
+- every node in the proposal is one the page can show (otherwise the author could approve content they cannot see);
+- the proposal changes something, and every changed field has a requirement behind it;
+- every citation can be read, and every cited author message is in the loaded transcript, written by the author, and of kind answer, comment or revision request.
+
+While sources are still loading the page says "Checking the sources…". This ticket does not add the approve button itself: the approval flow is a separate ticket and can reuse `assessApprovability`. The note on the page says that nothing has been approved or saved yet.
+
+**Revision.** "Request a revision" sends the author's exact words (not trimmed or rewritten) with the proposal ID and the session version as a `request_revision` command, through the same single command runner as answers. It does not approve or save anything, and it follows the server's `can_request_revision` flag. The backend writes a new proposal; the page then shows it as current and moves the earlier one under "Earlier proposals, now obsolete" with the backend's status (superseded or invalidated) and an "Obsolete" notice. While the new proposal is being prepared (`analyzing`, no current proposal) the page says so, shows no approval state and offers no further revision.
+
+**Mock scenarios** for these views: `changed_decision` (the contract's proposal-001 with the email decision, then proposal-002 after the author's SMS revision), `document_read_proposal` (a requirement supported by a document-read citation next to a search citation), `rich_text_proposal` (every supported rich-text node, a changed title, a cleared field), `unsupported_proposal` (an embedded media node) and `non_ready_proposal` (a draft under an assessment that is not ready). The mock returns a stored `current` proposal as `superseded` or `invalidated` once the session has moved on, as the backend would.
+
 ## Mock mode
 
 `npm run dev:mock` needs no running service. It reads the named scenarios in `src/contracts/frontend-agent/examples.json` (`refinement`, `revision`, `conflicting_evidence`, `insufficient_evidence`, `unknown_outcome`, `recovery_success`, `evidence_refresh` and others) and validates every payload before returning it. Choose a scenario with the picker or `?scenario=<name>`, for example `/?scenario=conflicting_evidence`.
@@ -226,8 +256,9 @@ Mutating controls follow the backend's `actions` flags and are disabled while a 
 - **the polling hook**: intervals by state, backoff and `retry_after`, stopping on permanent errors, immediate sync on `online`, no concurrent requests;
 - **commands** (`commands.test.ts`): stable IDs for repeated actions, refusal of a different action while one is pending, lost responses with refresh and replay (one save), identical retries, replay after the version moved, kept vs. forgotten outcomes, stale conflicts never resent;
 - **assessment views** (`assessment.test.tsx`, `questions.test.ts`, `extraScenarios.test.ts`): all three verdict explanations, missing context vs. open decision, both sides of conflicting documentation, document-read citations, empty and unavailable citations, exact text sent and shown, follow-up and superseded questions, author decisions in comments, disabled actions, validation and refusal feedback, unconfirmed answers, keyboard-only use, and schema validation of every new fixture;
+- **proposal review** (`proposal.test.ts`, `proposalReview.test.tsx`): original and replacement per field, cleared and added fields, rich text kept, sources linked to citations and exact author messages, document-read provenance, a changed author decision, revision requests with the exact text, obsolete proposals, and every refusal rule of `assessApprovability` (non-ready, unsupported content, mismatched preview, unreadable or invalid sources);
 - **components and application**: action flags, uncertainty lock, lost response and refresh replay, stale browser tab, failed/unknown/blocked progress display, ADF rendering, ticket selection, restoration, ownership and expired sign-in.
 
 ## Not done yet
 
-Proposal, approval, revision, and recovery screens (the command layer they need is in place); loading the current proposal on reconnect. Those are the next frontend tickets. The Agent service does not exist yet, so live mode has been tested only against a fake `fetch`.
+The approve, revoke and recovery screens (the command layer they need is in place). There is no text-level diff inside a changed field: the original and the replacement are shown side by side. Those are the next frontend tickets. The Agent service does not exist yet, so live mode has been tested only against a fake `fetch`.
