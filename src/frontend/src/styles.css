@@ -86,3 +86,26 @@ q.exact-text { quotes: "\201C" "\201D"; }
 .msg-head, .msg-text { margin: 0; }
 .msg-head .badge { margin-left: 0.35rem; }
 .superseded summary { cursor: pointer; margin-top: 0.75rem; }
+.adf-panel { border-left: 4px solid var(--accent); padding: 0.1rem 0.75rem; margin: 0.5rem 0; background: var(--bg); }
+.adf-table { border-collapse: collapse; margin: 0.5rem 0; }
+.adf-table th, .adf-table td { border: 1px solid var(--border); padding: 0.25rem 0.5rem; text-align: left; vertical-align: top; }
+.adf-tasks { list-style: none; padding-left: 0.5rem; }
+.adf-link { text-decoration: underline; text-decoration-style: dotted; }
+.proposal-obsolete { opacity: 0.85; border-left: 4px dashed var(--muted); padding-left: 0.75rem; }
+.approvability { padding: 0.5rem 0.75rem; border-radius: 6px; margin: 0.5rem 0 1rem; border: 1px solid var(--border); }
+.approvability p { margin: 0; }
+.approvability.ok { border-color: var(--accent); }
+.approvability.blocked { border-color: var(--danger); }
+.approvability ul { margin: 0.25rem 0 0; padding-left: 1.25rem; }
+.field-diff { margin: 1rem 0; padding-top: 0.5rem; border-top: 1px solid var(--border); }
+.field-diff h3 { margin-top: 0; }
+.diff-sides { display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); }
+.diff-original, .diff-replacement { padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: 6px; }
+.diff-original { background: var(--bg); }
+.diff-replacement { border-left: 4px solid var(--accent); }
+.badge-change-cleared { border-color: var(--danger); color: var(--danger); }
+.badge-change-changed, .badge-change-added { border-color: var(--accent); color: var(--accent); }
+.requirements { padding-left: 1.25rem; }
+.requirements > li { margin: 0.75rem 0; }
+.sources { margin: 0.25rem 0 0; padding-left: 1.25rem; }
+.source-anchor:focus { outline-offset: 4px; }

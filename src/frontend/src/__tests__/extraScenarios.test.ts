@@ -1,7 +1,8 @@
 import { EXTRA_SCENARIOS, extraFixtures, REVOKED_CITATION } from "../api/mock/extraScenarios";
 import { listScenarios } from "../api/mock/mockClient";
 import { parseAs } from "../api/validate";
-import type { SessionResponse } from "../api/generated/contract";
+import type { ProposalResponse, SessionResponse } from "../api/generated/contract";
+import { previewMismatches } from "../session/proposal";
 
 describe("mock scenarios for the assessment views", () => {
   it.each(extraFixtures.map((f) => [f.name, f] as const))("%s validates against the contract schema", (_name, f) => {
@@ -42,5 +43,34 @@ describe("mock scenarios for the assessment views", () => {
     const sessions = extraFixtures.filter((f) => f.schema === "SessionResponse").map((f) => (f.payload as SessionResponse).session.assessment!);
     expect(sessions.some((a) => a.citation_ids.includes(REVOKED_CITATION))).toBe(true);
     expect(sessions.some((a) => a.citation_ids.length === 0 && a.questions.length > 0)).toBe(true);
+  });
+
+  it("every extra proposal's preview is its base with only the changes replaced", () => {
+    const proposals = extraFixtures.filter((f) => f.schema === "ProposalResponse");
+    expect(proposals.length).toBeGreaterThanOrEqual(4);
+    for (const f of proposals) expect(previewMismatches((f.payload as ProposalResponse).proposal)).toEqual([]);
+  });
+
+  it("proposal provenance points at messages that exist in the scenario, and each session points at a proposal that exists", () => {
+    for (const scenario of ["document_read_proposal", "rich_text_proposal", "unsupported_proposal", "non_ready_proposal"]) {
+      const messages = extraFixtures
+        .filter((f) => f.scenario === scenario && f.schema === "MessagePage")
+        .flatMap((f) => (f.payload as { messages: { message_id: string; role: string }[] }).messages);
+      const proposals = extraFixtures.filter((f) => f.scenario === scenario && f.schema === "ProposalResponse");
+      for (const f of proposals) {
+        for (const r of (f.payload as ProposalResponse).proposal.requirements) {
+          for (const src of r.sources) if (src.kind === "author_message") expect(messages.some((m) => m.message_id === src.message_id && m.role === "user")).toBe(true);
+        }
+      }
+      for (const f of extraFixtures.filter((x) => x.scenario === scenario && x.schema === "SessionResponse")) {
+        const id = (f.payload as SessionResponse).session.current_proposal_id;
+        expect(proposals.some((p) => (p.payload as ProposalResponse).proposal.proposal_id === id)).toBe(true);
+      }
+    }
+  });
+
+  it("the changed-decision scenario moves from one proposal to a revised one", () => {
+    const ids = extraFixtures.filter((f) => f.scenario === "changed_decision" && f.schema === "SessionResponse").map((f) => (f.payload as SessionResponse).session.current_proposal_id);
+    expect(ids).toEqual(["proposal-001", "proposal-002"]);
   });
 });

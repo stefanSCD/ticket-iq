@@ -57,3 +57,43 @@ export function useCitation(client: AgentClient, sessionId: string, citationId: 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
   return { state, retry };
 }
+
+/** Settled outcome of reading one citation, without the `loading` state. */
+export type CitationOutcome = Exclude<CitationLoad, { status: "loading" }>;
+
+/** Reads one citation (through the same cache `useCitation` uses). 404 means the evidence is unavailable. */
+export async function loadCitation(client: AgentClient, sessionId: string, citationId: string): Promise<CitationOutcome> {
+  const hit = cached(client, sessionId, citationId);
+  if (hit) return { status: "ready", citation: hit };
+  try {
+    const res = await client.getCitation(sessionId, citationId);
+    remember(client, sessionId, res.citation);
+    return { status: "ready", citation: res.citation };
+  } catch (error) {
+    return error instanceof ApiError && error.code === "NOT_FOUND_OR_INACCESSIBLE" ? { status: "unavailable" } : { status: "error", error };
+  }
+}
+
+/**
+ * Reads many citations at once, so the page can tell whether every source a proposal relies on
+ * can actually be opened. Entries are absent while loading.
+ */
+export function useCitationOutcomes(client: AgentClient, sessionId: string, ids: string[]) {
+  const [outcomes, setOutcomes] = useState<Record<string, CitationOutcome>>({});
+  const key = [...new Set(ids)].sort().join("\u0000");
+  useEffect(() => {
+    let cancelled = false;
+    setOutcomes({});
+    for (const id of new Set(ids)) {
+      void loadCitation(client, sessionId, id).then((o) => {
+        if (!cancelled) setOutcomes((prev) => ({ ...prev, [id]: o }));
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+    // `key` stands for the id list; the array itself changes identity on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, sessionId, key]);
+  return outcomes;
+}
