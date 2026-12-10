@@ -4,8 +4,13 @@ import { describeError } from "../api/errorText";
 import type { SessionView } from "../api/generated/contract";
 import { navigate } from "../router";
 import { useSession } from "../session/useSession";
+import { useCommandApi } from "../session/useCommandApi";
 import { ActionAvailability } from "./ActionAvailability";
-import { ActionControls } from "./ActionControls";
+import { ActionControlsView } from "./ActionControls";
+import { AssessmentPanel } from "./AssessmentPanel";
+import { MessageForm } from "./MessageForm";
+import { QuestionsPanel, sendBlockedReason } from "./QuestionsPanel";
+import { Transcript } from "./Transcript";
 import { ProgressPanel } from "./ProgressPanel";
 import { ErrorState, LoadingState } from "./StateViews";
 import { TicketDetails } from "./TicketDetails";
@@ -21,16 +26,11 @@ const STATE_LABEL: Record<SessionView["state"], string> = {
   failed: "Failed",
 };
 
-const VERDICT_LABEL = {
-  ready: "Ready",
-  needs_clarification: "Needs clarification",
-  insufficient_evidence: "Insufficient evidence",
-} as const;
-
 const startOver = () => navigate("/");
 
 export function SessionPage({ client, sessionId, reloadKey }: { client: AgentClient; sessionId: string; reloadKey: number }) {
-  const { state, refresh, activity } = useSession(client, sessionId, reloadKey);
+  const { state, messages, refresh, activity } = useSession(client, sessionId, reloadKey);
+  const command = useCommandApi(client, sessionId, refresh);
   const heading = useRef<HTMLHeadingElement>(null);
   const ready = state.status === "ready";
   useEffect(() => {
@@ -51,7 +51,6 @@ export function SessionPage({ client, sessionId, reloadKey }: { client: AgentCli
   }
 
   const { session, refreshError } = state;
-  const { assessment } = session;
   const refreshText = refreshError ? describeError(refreshError, "session-load") : null;
 
   return (
@@ -92,14 +91,33 @@ export function SessionPage({ client, sessionId, reloadKey }: { client: AgentCli
         <LoadingState label="Loading the ticket…" />
       )}
 
-      {assessment && (
-        <section aria-labelledby="assessment-heading" className="card">
-          <h2 id="assessment-heading">Assessment: {VERDICT_LABEL[assessment.verdict]}</h2>
-          <p>{assessment.summary}</p>
+      <AssessmentPanel client={client} session={session} messages={messages} />
+      <QuestionsPanel client={client} session={session} messages={messages} command={command} uncertain={!!refreshError} />
+      <Transcript messages={messages} assessment={session.assessment} />
+
+      {session.ticket && (
+        <section aria-labelledby="comment-heading" className="card">
+          <h2 id="comment-heading">Add a comment</h2>
+          <MessageForm
+            originKey="comment"
+            label="Comment"
+            help="Record a decision or add context in your own words. A comment such as “approved” or “go ahead” is only a message; it never approves a save."
+            submitLabel="Send comment"
+            makeDraft={(text) => ({
+              action: "send_message",
+              sessionId: session.session_id,
+              expectedVersion: session.version,
+              message: { kind: "comment", text },
+            })}
+            command={command}
+            allowed={session.actions.can_send_message}
+            blockedReason={sendBlockedReason(session)}
+            uncertain={!!refreshError}
+          />
         </section>
       )}
 
-      <ActionControls client={client} session={session} uncertain={!!refreshError} onSettled={refresh} />
+      <ActionControlsView command={command} session={session} uncertain={!!refreshError} />
       <ActionAvailability actions={session.actions} />
     </>
   );

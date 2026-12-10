@@ -32,7 +32,9 @@ Implemented so far:
 - **FE-02:** ticket selection, session restoration after refresh, display of the reviewed ticket and version, and server-driven action availability.
 - **FE-03:** durable event polling and reconciliation, persisted command IDs for every session command, stale-state handling, and progress and failure display.
 
-The question, evidence, proposal and approval screens are separate tickets. `SessionPage` shows the assessment summary only.
+- **FE-04:** assessment verdicts and blocking reasons, evidence (citations) before any proposal exists, clarification answers and comments, and the conversation transcript.
+
+The proposal and approval screens are separate tickets.
 
 ## Stack decision
 
@@ -106,7 +108,11 @@ src/session/pendingCommands.ts  sessionStorage record of the unresolved command 
 src/session/outcome.ts          which failures prove a command was refused vs. leave it unknown
 src/session/useCommand.ts       React hook over commands.ts (replays on mount, tracks outcome)
 src/api/errorText.ts            actionable wording per error code and context
-src/components/                 shell, ticket picker, session page, ticket details, ADF renderer, action list
+src/session/questions.ts        open/answered/superseded/follow-up classification and message validation
+src/session/useCitation.ts      loads stored citations; 404 means unavailable
+src/session/useCommandApi.ts    one command runner per session, with the control that started it
+src/components/                 shell, ticket picker, session page, ticket details, ADF renderer, action list,
+                                assessment, evidence, questions, message form, transcript
 ```
 
 Contract files are the source of truth and are never copied. Changing the schema means running `npm run gen:types` and committing the result.
@@ -173,6 +179,22 @@ Mutating controls follow the backend's `actions` flags and are disabled while a 
 
 **Progress and failures.** `ProgressPanel` shows the working state, the save stage, `last_error` (also `save.error`) with its code, blocking reasons, whether the server allows re-analysis, and recent durable events. An unknown save is described as being reconciled and is never offered for retry.
 
+## Assessment, evidence and clarification (FE-04)
+
+**Verdicts** (`AssessmentPanel`). Each verdict has its own explanation. "Ready" says it is not an approval. "Needs clarification" says an answer is recorded but does not approve or save. "Insufficient evidence" says the agent could not reach context it needs, which is **not** a question the author must answer. The blocking reasons are worded differently on purpose: *Missing required context* (an evidence gap), *Unresolved product decision* (a person must choose) and *Conflicting documentation* (two sources disagree). They can coexist. A note appears when the assessment was made on an older ticket version than the one displayed.
+
+**Evidence** (`Evidence.tsx`, `session/useCitation.ts`). Citation IDs from the assessment and from each question are loaded with `GET /citations/{id}` and shown as a card: title, the exact excerpt and its span, source kind and ID, source version, type and status, availability against the snapshot time, index revision and retrieval profile, and the connector link when it is `http(s)`. Search and document-read citations look the same. Two or more sources on a question marked `conflicting_evidence` are shown side by side as "Source 1 of 2 / 2 of 2" under "These sources disagree". An empty list says that nothing is linked and that this does not prove the decision is undocumented everywhere; no citation is ever invented. A citation that returns 404 is shown as **unavailable**, never as an uncited claim. Other failures show a readable message and a retry. Successful reads are cached per client, because stored evidence is immutable.
+
+**Questions** (`QuestionsPanel`, `session/questions.ts`). The assessment decides what is open now; the transcript supplies the exact answer text. A question is *open*, *answered* (a response was recorded; the page says that does not mean it is resolved), or *superseded* (asked earlier, no longer in the current assessment, so it cannot take answers; shown under "Earlier questions" with its answers). An open question asked after the author had already answered something is labeled **New follow-up**. Only open questions get an answer form.
+
+**Answers and comments** (`MessageForm`). Text is sent exactly as typed: not trimmed, not rewritten, line breaks and spacing kept. Whitespace-only text and text over 8,000 code points are refused before sending, with an announced message (`role="alert"`, `aria-invalid`, `aria-describedby`). The draft is cleared only after the backend accepts the message, so a refused or stale attempt keeps the author's words ("Your text is still here"). There are two kinds: an answer to one question, and a free comment (which can record an explicit decision). A comment such as "approved" is only a message. The page never sends an approval from this form.
+
+**One command runner.** `SessionPage` owns a single `useCommandApi`, so every form and button agrees on the session's one unresolved command. Each control shows the status of its own commands; after a refresh, when no control started the command, the Actions area shows it. Forms are disabled, with a visible reason linked by `aria-describedby`, when the server's `can_send_message` is false, while a command is unconfirmed, and while the connection is uncertain. A stale answer is refused by the backend (`QUESTION_NOT_OPEN`), the page reloads and the user decides again; it is never re-sent automatically.
+
+**Transcript** (`Transcript`). Every message in order, plain text with `white-space: pre-wrap`, labeled with role and kind. Question messages are tagged answered, open, new follow-up or superseded, and author messages the assessment relies on are tagged "Used as a decision".
+
+**Mock scenarios** added for these views (`api/mock/extraScenarios.ts`, built from the contract's refinement snapshot and validated against the schema): `ambiguous_answer` (ambiguous answer, focused follow-up, replaced question set), `missing_evidence` (unreadable specification and a revoked citation), `empty_citations`, and `author_decision_comment`. The contract's `conflicting_evidence` and `insufficient_evidence` scenarios cover conflicting documentation and an evidence gap. The mock steps to the next fixture snapshot when a command is accepted; it does not echo the text the user typed, so the transcript in mock mode shows the fixture's text. The component tests check the text actually sent.
+
 ## Mock mode
 
 `npm run dev:mock` needs no running service. It reads the named scenarios in `src/contracts/frontend-agent/examples.json` (`refinement`, `revision`, `conflicting_evidence`, `insufficient_evidence`, `unknown_outcome`, `recovery_success`, `evidence_refresh` and others) and validates every payload before returning it. Choose a scenario with the picker or `?scenario=<name>`, for example `/?scenario=conflicting_evidence`.
@@ -203,8 +225,9 @@ Mutating controls follow the backend's `actions` flags and are disabled while a 
 - **reconciliation** (`sync.test.ts`): cursor start, paging, duplicate and shuffled events, foreign events, older snapshots ignored, append-only transcript, failed polls leaving state intact, rejected or backwards cursors falling back to resync, fresh browser;
 - **the polling hook**: intervals by state, backoff and `retry_after`, stopping on permanent errors, immediate sync on `online`, no concurrent requests;
 - **commands** (`commands.test.ts`): stable IDs for repeated actions, refusal of a different action while one is pending, lost responses with refresh and replay (one save), identical retries, replay after the version moved, kept vs. forgotten outcomes, stale conflicts never resent;
+- **assessment views** (`assessment.test.tsx`, `questions.test.ts`, `extraScenarios.test.ts`): all three verdict explanations, missing context vs. open decision, both sides of conflicting documentation, document-read citations, empty and unavailable citations, exact text sent and shown, follow-up and superseded questions, author decisions in comments, disabled actions, validation and refusal feedback, unconfirmed answers, keyboard-only use, and schema validation of every new fixture;
 - **components and application**: action flags, uncertainty lock, lost response and refresh replay, stale browser tab, failed/unknown/blocked progress display, ADF rendering, ticket selection, restoration, ownership and expired sign-in.
 
 ## Not done yet
 
-Evidence, question, proposal, approval, revision, and recovery screens (the command layer they need is in place); transcript display; loading the current proposal on reconnect. Those are the next frontend tickets. The Agent service does not exist yet, so live mode has been tested only against a fake `fetch`.
+Proposal, approval, revision, and recovery screens (the command layer they need is in place); loading the current proposal on reconnect. Those are the next frontend tickets. The Agent service does not exist yet, so live mode has been tested only against a fake `fetch`.
