@@ -2,6 +2,7 @@ import type { AgentClient } from "../api/client";
 import { ApiError } from "../api/errors";
 import type { CommandReceipt } from "../api/generated/contract";
 import { parseAs } from "../api/validate";
+import { isDefinitiveRefusal } from "./outcome";
 import { clearPending, loadPending, savePending, type PendingCreate } from "./pendingCreate";
 
 /** Thrown before any request when the selection cannot be valid. */
@@ -23,8 +24,6 @@ export function normalizeSelection(projectRef: string, ticket: string) {
   return { projectRef, ticketSelector };
 }
 
-/** Whether the failure proves the backend did not accept the command (so a new attempt may use a new ID). */
-const definitelyRejected = (e: ApiError) => e.status >= 400 && e.status < 500 && e.status !== 429 && e.code !== "UNAUTHENTICATED";
 
 /**
  * Create (or resume) a session. An unresolved earlier attempt for the same selection reuses its
@@ -57,7 +56,7 @@ async function send(client: AgentClient, p: PendingCreate): Promise<CommandRecei
     return receipt;
   } catch (e) {
     // Keep the command when the outcome is unknown; drop it only when the server refused it.
-    if (e instanceof ApiError && definitelyRejected(e)) clearPending();
+    if (e instanceof ApiError && isDefinitiveRefusal(e)) clearPending();
     throw e;
   }
 }

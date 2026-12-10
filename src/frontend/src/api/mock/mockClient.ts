@@ -1,10 +1,12 @@
 import bundle from "../../../../contracts/frontend-agent/examples.json";
-import type { AgentClient } from "../client";
+import type { AgentClient, SessionCommandSpec } from "../client";
 import { ApiError } from "../errors";
 import type {
   BootstrapResponse,
   CommandReceipt,
+  ErrorInfo,
   ErrorResponse,
+  Message,
   SessionResponse,
 } from "../generated/contract";
 import { parseAs } from "../validate";
@@ -57,6 +59,8 @@ export interface MockClient extends AgentClient {
   /** Advance to the next session snapshot (also done by every simulated POST). */
   step(): void;
   position(): { index: number; total: number };
+  /** Test hook: the next command is processed by the "server" but its response is lost (network error). */
+  dropNextCommandResponse(): void;
 }
 
 // The mock stands in for a durable backend, so its state survives a page refresh.
@@ -73,6 +77,22 @@ const readCommands = (): Record<string, string> => {
   try { return JSON.parse(store.get(COMMANDS_KEY) ?? "{}") as Record<string, string>; } catch { return {}; }
 };
 
+interface Receipt {
+  fingerprint: string;
+  version: number;
+}
+const RECEIPTS_KEY = "ticketiq.mock.receipts";
+const readReceipts = (): Record<string, Receipt> => {
+  try { return JSON.parse(store.get(RECEIPTS_KEY) ?? "{}") as Record<string, Receipt>; } catch { return {}; }
+};
+const ACTION_FLAG = {
+  send_message: "can_send_message",
+  request_revision: "can_request_revision",
+  approve: "can_approve",
+  revoke: "can_revoke",
+  reanalyze: "can_reanalyze",
+} as const;
+
 const errorFixture = (match: (f: Fixture) => boolean) => fixtures.find((f) => f.schema === "ErrorResponse" && match(f));
 const codeOf = (f: Fixture) => (f.payload as ErrorResponse).error.code;
 
@@ -87,7 +107,20 @@ export function createMockClient(scenario: string, delayMs = 250): MockClient {
   const sessionId = (fixtures.find((f) => f.schema === "SessionResponse")?.payload as SessionResponse | undefined)
     ?.session.session_id;
 
-  const wait = () => new Promise<void>((r) => setTimeout(r, delayMs));
+  // Durable event log: one invalidation event per snapshot change, strictly increasing like the real log.
+  const highWater: number[] = [];
+  snapshots.forEach((f, i) => {
+    const own = (f.payload as SessionResponse).session.last_event_sequence;
+    highWater.push(Math.max(own, (highWater[i - 1] ?? -1) + (i === 0 ? 0 : 1)));
+  });
+  const messageFixtures = fixtures.filter((f) => f.schema === "MessagePage" && (f.scenario === scenario || f.scenario === undefined));
+  let dropNext = false;
+
+  // The backend position is shared state: another tab (or a test) may have moved it since our last call.
+  const wait = async () => {
+    await new Promise<void>((r) => setTimeout(r, delayMs));
+    index = Math.min(Number(store.get(indexKey) ?? index) || 0, Math.max(snapshots.length - 1, 0));
+  };
 
   const find = (schema: string, path: string): Fixture => {
     const matches = fixtures.filter((f) => f.schema === schema && f.route && pathOf(f.route) === path);
@@ -123,6 +156,7 @@ export function createMockClient(scenario: string, delayMs = 250): MockClient {
     sessionId: sessionId ?? "session-001",
     step,
     position: () => ({ index, total: snapshots.length }),
+    dropNextCommandResponse: () => { dropNext = true; },
 
     async bootstrap() {
       await wait();
@@ -183,18 +217,70 @@ export function createMockClient(scenario: string, delayMs = 250): MockClient {
           retryable: false,
         });
       }
-      return parseAs<SessionResponse>("SessionResponse", fixture.payload);
+      const parsed = parseAs<SessionResponse>("SessionResponse", fixture.payload);
+      return { ...parsed, session: { ...parsed.session, last_event_sequence: highWater[index] ?? parsed.session.last_event_sequence } };
+    },
+
+    async sendCommand(cmd: SessionCommandSpec) {
+      await wait();
+      if (scenario === EXPIRED_SCENARIO) {
+        const expired = errorFixture((f) => f.http_status === 401);
+        if (expired) fail(expired);
+      }
+      if (cmd.sessionId !== sessionId) reject(404, "NOT_FOUND_OR_INACCESSIBLE", "Session not found or not accessible.");
+      const current = snapshots[index]?.payload as SessionResponse | undefined;
+      if (!current) reject(404, "NOT_FOUND_OR_INACCESSIBLE", "Session not found or not accessible.");
+      const session = current!.session;
+
+      // Receipts are checked before the version, so an accepted retry still succeeds after the session moved on.
+      const receipts = readReceipts();
+      const { commandId, ...rest } = cmd;
+      const fingerprint = JSON.stringify(rest, Object.keys(rest).sort());
+      const known = receipts[commandId];
+      const receipt = (version: number, replayed: boolean) =>
+        parseAs<CommandReceipt>("CommandReceipt", {
+          ok: true, command_id: commandId, session_id: cmd.sessionId, accepted_version: version, action: cmd.action, replayed,
+        });
+      const refuse = (status: number, code: ErrorInfo["code"], message: string): never => {
+        throw new ApiError(status, parseAs<ErrorResponse>("ErrorResponse", { ok: false, error: { code, message, retryable: false } }).error);
+      };
+      if (known) {
+        if (known.fingerprint !== fingerprint) refuse(409, "COMMAND_CONFLICT", "This command ID was used for a different request.");
+        if (dropNext) { dropNext = false; throw new ApiError(0, { code: "NETWORK_ERROR", message: "Could not reach the server.", retryable: true }); }
+        return receipt(known.version, true);
+      }
+      if (cmd.expectedVersion !== session.version) refuse(409, "SESSION_VERSION_CONFLICT", "The session changed since you last loaded it.");
+      if (!session.actions[ACTION_FLAG[cmd.action]]) refuse(409, "INVALID_STATE", "That action is not available in the current state.");
+
+      receipts[commandId] = { fingerprint, version: session.version };
+      store.set(RECEIPTS_KEY, JSON.stringify(receipts));
+      step(); // the backend moves on once it accepts a command
+      if (dropNext) { dropNext = false; throw new ApiError(0, { code: "NETWORK_ERROR", message: "Could not reach the server.", retryable: true }); }
+      return receipt(session.version, false);
     },
 
     async getMessages(id, after = 0, limit = 50) {
       await wait();
-      void after;
-      void limit;
-      return parseAs("MessagePage", find("MessagePage", `/sessions/${id}/messages`).payload);
+      void id;
+      const upTo = (snapshots[index]?.payload as SessionResponse | undefined)?.session.last_message_sequence ?? 0;
+      const all = new Map<number, Message>();
+      for (const f of messageFixtures) for (const m of (f.payload as { messages: Message[] }).messages) all.set(m.sequence, m);
+      const rows = [...all.values()].filter((m) => m.sequence > after && m.sequence <= upTo).sort((a, b) => a.sequence - b.sequence);
+      const messages = rows.slice(0, limit);
+      return parseAs("MessagePage", {
+        ok: true, session_id: sessionId, messages,
+        next_after: messages.at(-1)?.sequence ?? after, has_more: rows.length > messages.length,
+      });
     },
-    async getEvents(id) {
+    async getEvents(id, after = 0) {
       await wait();
-      return parseAs("EventPage", find("EventPage", `/sessions/${id}/events`).payload);
+      const top = highWater[index] ?? 0;
+      if (after > top) reject(400, "INVALID_REQUEST", "The cursor is beyond the end of the event log.");
+      const snap = (snapshots[index]?.payload as SessionResponse | undefined)?.session;
+      const events = snap && after < top
+        ? [{ sequence: top, session_id: id, session_version: snap.version, occurred_at: snap.updated_at, type: "session.changed", resource_id: id }]
+        : [];
+      return parseAs("EventPage", { ok: true, session_id: id, events, next_after: top, has_more: false });
     },
     async getProposal(id, proposalId) {
       await wait();
