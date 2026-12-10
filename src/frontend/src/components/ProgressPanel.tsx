@@ -31,7 +31,7 @@ const STAGE_LABEL: Record<NonNullable<SessionView["save"]>["stage"], string> = {
  * Progress of the analysis or save, and any failed run. Everything comes from the backend snapshot
  * and its durable events; nothing here is inferred from a pending request.
  */
-export function ProgressPanel({ session, activity }: { session: SessionView; activity: ActivityItem[] }) {
+export function ProgressPanel({ session, activity, saveShownElsewhere = false }: { session: SessionView; activity: ActivityItem[]; saveShownElsewhere?: boolean }) {
   const { state, save, last_error: failure, assessment } = session;
   const working = state === "analyzing" || state === "saving";
   const failed = state === "failed" || state === "blocked" || !!failure || save?.stage === "failed" || save?.stage === "unknown";
@@ -48,13 +48,13 @@ export function ProgressPanel({ session, activity }: { session: SessionView; act
             : "The change is being saved. Success is shown only once the backend confirms it."}
         </p>
       )}
-      {save && (
+      {save && !saveShownElsewhere && (
         <p>
           Save: <strong>{STAGE_LABEL[save.stage]}</strong>
           {save.stage === "unknown" && " — do not retry; an operator reconciles this save."}
         </p>
       )}
-      {(failure || save?.error) && (
+      {(failure || save?.error) && !(saveShownElsewhere && (save || failure?.code === "EVIDENCE_REFRESH_REQUIRED")) && (
         <div role="alert" className="field-error">
           <p>
             {state === "failed" ? "The run failed. " : ""}

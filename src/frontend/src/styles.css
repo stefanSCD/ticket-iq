@@ -109,3 +109,9 @@ q.exact-text { quotes: "\201C" "\201D"; }
 .requirements > li { margin: 0.75rem 0; }
 .sources { margin: 0.25rem 0 0; padding-left: 1.25rem; }
 .source-anchor:focus { outline-offset: 4px; }
+.save { border-left-width: 6px; }
+.save-success { border-color: var(--accent); }
+.save-warning { border-color: var(--focus); }
+.save-danger { border-color: var(--danger); }
+.approval { margin: 1rem 0; padding: 0.75rem 1rem; border: 2px solid var(--accent); border-radius: 8px; }
+.approval h3 { margin-top: 0; }

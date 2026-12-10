@@ -244,6 +244,10 @@ export function createMockClient(scenario: string, delayMs = 250): MockClient {
       }
       if (cmd.expectedVersion !== session.version) refuse(409, "SESSION_VERSION_CONFLICT", "The session changed since you last loaded it.");
       if (!session.actions[ACTION_FLAG[cmd.action]]) refuse(409, "INVALID_STATE", "That action is not available in the current state.");
+      // Once a write attempt is authorized, revoking cannot promise to cancel it.
+      if (cmd.action === "revoke" && session.save?.stage === "in_progress") {
+        refuse(409, "APPROVAL_IN_PROGRESS", "The save attempt is already authorized; cancellation is not confirmed.");
+      }
 
       receipts[commandId] = { fingerprint, version: session.version };
       store.set(RECEIPTS_KEY, JSON.stringify(receipts));

@@ -10,6 +10,7 @@ import { ActionControlsView } from "./ActionControls";
 import { AssessmentPanel } from "./AssessmentPanel";
 import { MessageForm } from "./MessageForm";
 import { ProposalReview } from "./ProposalReview";
+import { SaveStatus } from "./SaveStatus";
 import { QuestionsPanel, sendBlockedReason } from "./QuestionsPanel";
 import { Transcript } from "./Transcript";
 import { ProgressPanel } from "./ProgressPanel";
@@ -84,7 +85,8 @@ export function SessionPage({ client, sessionId, reloadKey }: { client: AgentCli
         )}
       </section>
 
-      <ProgressPanel session={session} activity={activity} />
+      <ProgressPanel session={session} activity={activity} saveShownElsewhere />
+      <SaveStatus session={session} command={command} uncertain={!!refreshError} />
 
       {session.ticket ? (
         <TicketDetails ticket={session.ticket} />
@@ -102,6 +104,7 @@ export function SessionPage({ client, sessionId, reloadKey }: { client: AgentCli
           <h2 id="comment-heading">Add a comment</h2>
           <MessageForm
             originKey="comment"
+            sessionVersion={session.version}
             label="Comment"
             help="Record a decision or add context in your own words. A comment such as “approved” or “go ahead” is only a message; it never approves a save."
             submitLabel="Send comment"

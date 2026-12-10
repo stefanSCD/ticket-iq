@@ -82,7 +82,7 @@ describe("assessApprovability", () => {
 
   it("never trusts the server flag alone", () => {
     const s = sessionWith("proposal-001");
-    expect(check({ ...s, actions: { ...s.actions, can_approve: false } }, proposalOf("proposal-001")).reasons).toContain("The server does not allow approval right now.");
+    expect(check({ ...s, actions: { ...s.actions, can_approve: false } }, proposalOf("proposal-001")).reasons.join(" ")).toMatch(/The server does not allow approval right now/);
     expect(check({ ...s, assessment: { ...s.assessment!, verdict: "needs_clarification" } }, proposalOf("proposal-001")).reasons.join(" ")).toMatch(/not ready/);
     const open = { ...s.assessment!, questions: [{ question_id: "q", text: "t", state: "open", answer_message_id: null, citation_ids: [] }] } as never;
     expect(check({ ...s, assessment: open }, proposalOf("proposal-001")).reasons).toContain("Questions are still open.");
