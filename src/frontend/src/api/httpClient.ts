@@ -77,10 +77,10 @@ export function createHttpClient(base: string = config.apiBase, fetchImpl: typeo
       csrfToken = result.csrf_token;
       return result;
     },
-    createSession(projectRef, ticketSelector) {
+    createSession(projectRef, ticketSelector, commandId) {
       const body: CreateSessionRequest = {
         contract_version: "1.0",
-        command_id: crypto.randomUUID(),
+        command_id: commandId,
         project_ref: projectRef,
         ticket_selector: ticketSelector,
       };

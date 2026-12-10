@@ -19,7 +19,7 @@ describe("http client", () => {
     const client = createHttpClient("/api/v1", fetchMock);
 
     await client.bootstrap();
-    await client.createSession("project-toolnest-demo", "TN-123");
+    await client.createSession("project-toolnest-demo", "TN-123", "cmd-1");
 
     const [getUrl, getInit] = fetchMock.mock.calls[0]!;
     const [postUrl, postInit] = fetchMock.mock.calls[1]!;
@@ -36,13 +36,14 @@ describe("http client", () => {
     expect(Object.keys(postInit?.headers as object)).not.toContain("Authorization");
   });
 
-  it("generates a distinct command_id per deliberate action", async () => {
+  it("sends the caller's command_id unchanged so a retry is a replay", async () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => json(payloadOf("CommandReceipt"), 202));
     const client = createHttpClient("/api/v1", fetchMock);
-    await client.createSession("p", "A-1");
-    await client.createSession("p", "A-1");
-    const ids = fetchMock.mock.calls.map((c) => JSON.parse(c[1]?.body as string).command_id);
-    expect(new Set(ids).size).toBe(2);
+    await client.createSession("p", "A-1", "cmd-7");
+    await client.createSession("p", "A-1", "cmd-7");
+    const bodies = fetchMock.mock.calls.map((c) => c[1]?.body as string);
+    expect(bodies[0]).toBe(bodies[1]);
+    expect(JSON.parse(bodies[0]!).command_id).toBe("cmd-7");
   });
 
   it("maps contract error responses to ApiError", async () => {

@@ -4,26 +4,39 @@ import type { ProjectOption } from "../api/generated/contract";
 export function TicketPicker({
   projects,
   busy,
+  error,
   onOpen,
+  onEdit,
 }: {
   projects: ProjectOption[];
   busy: boolean;
+  /** Actionable message for the last attempt, shown next to the field that needs fixing. */
+  error: { message: string; hint?: string } | null;
   onOpen: (projectRef: string, ticket: string) => void;
+  onEdit: () => void;
 }) {
   const [project, setProject] = useState(projects[0]?.project_ref ?? "");
   const [ticket, setTicket] = useState("");
-  const ids = { project: useId(), ticket: useId() };
+  const ids = { project: useId(), ticket: useId(), error: useId() };
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (ticket.trim()) onOpen(project, ticket.trim());
+    onOpen(project, ticket);
   };
 
   return (
-    <form className="card picker" onSubmit={submit}>
+    <form className="card picker" onSubmit={submit} noValidate>
       <h2>Review a ticket</h2>
       <label htmlFor={ids.project}>Project</label>
-      <select id={ids.project} value={project} onChange={(e) => setProject(e.target.value)}>
+      <select
+        id={ids.project}
+        value={project}
+        disabled={busy}
+        onChange={(e) => {
+          setProject(e.target.value);
+          onEdit();
+        }}
+      >
         {projects.map((p) => (
           <option key={p.project_ref} value={p.project_ref}>
             {p.label}
@@ -34,12 +47,23 @@ export function TicketPicker({
       <input
         id={ids.ticket}
         value={ticket}
-        onChange={(e) => setTicket(e.target.value)}
+        disabled={busy}
+        onChange={(e) => {
+          setTicket(e.target.value);
+          onEdit();
+        }}
         placeholder="e.g. TN-123"
         autoComplete="off"
-        required
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? ids.error : undefined}
       />
-      <button type="submit" disabled={busy || !ticket.trim()}>
+      {error && (
+        <div id={ids.error} role="alert" className="field-error">
+          <p>{error.message}</p>
+          {error.hint && <p className="muted">{error.hint}</p>}
+        </div>
+      )}
+      <button type="submit" disabled={busy}>
         {busy ? "Opening…" : "Open ticket"}
       </button>
     </form>

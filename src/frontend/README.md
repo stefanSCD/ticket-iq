@@ -26,7 +26,12 @@ See the [workflow example](../../docs/workflow-example.md).
 
 ## Status
 
-Implemented (ticket 1: framework, shell, typed API boundary, mock mode): application shell, generated API types, contract validation, live and mock clients, and container configuration. The ticket, assessment, question, proposal, and approval screens are separate tickets; `SessionSummary` is a read-only placeholder.
+Implemented so far:
+
+- **FE-01:** application shell, generated API types, contract validation, live and mock clients, container configuration.
+- **FE-02:** ticket selection, session restoration after refresh, display of the reviewed ticket and version, and server-driven action availability.
+
+The question, evidence, proposal and approval screens are separate tickets. `SessionPage` shows the assessment summary only.
 
 ## Stack decision
 
@@ -90,10 +95,42 @@ src/api/validate.ts             Ajv validation of payloads against the contract 
 src/api/client.ts               AgentClient interface used by the UI
 src/api/httpClient.ts           live client: cookie session, CSRF, error mapping, response validation
 src/api/mock/mockClient.ts      fixture-backed client built from examples.json
-src/components/                 shell building blocks (loading, empty, error, scenario bar, picker)
+src/router.ts                   History-API routes: / and /sessions/:id
+src/session/createSession.ts    create-or-resume logic with a persisted command_id
+src/session/pendingCreate.ts    sessionStorage record of an unresolved create command (IDs only)
+src/session/useSession.ts       loads a session by ID; polls while the backend is working
+src/api/errorText.ts            actionable wording per error code and context
+src/components/                 shell, ticket picker, session page, ticket details, ADF renderer, action list
 ```
 
 Contract files are the source of truth and are never copied. Changing the schema means running `npm run gen:types` and committing the result.
+
+## Ticket selection and session restoration
+
+**Selection.** The user picks a project and enters a ticket key. The browser sends only what the contract allows in `POST /sessions`: `project_ref`, `ticket_selector` and a `command_id`. The key is trimmed and checked against the contract's identifier rule (1 to 256 characters) before anything is sent. Whether the ticket exists or is accessible is decided by the backend.
+
+**Session URL.** After the receipt arrives the app navigates to `/sessions/<session_id>`. That URL is all the browser needs to remember. Nothing about the session is cached in the browser: on load the app calls `GET /sessions/{id}` and renders what the backend returns. The nginx configuration already falls back to `index.html` for such paths.
+
+**No duplicate analysis.** The contract requires retries of the same action to reuse its `command_id` and body. While a create request is unresolved, the app stores `{commandId, projectRef, ticketSelector}` in `sessionStorage`; it holds identifiers only. The record is cleared when a receipt arrives or when the server definitively refuses the command (4xx other than 401 and 429). It is kept after network errors, 5xx, 429 and 401. Three consequences:
+
+- Submitting the same ticket again after a failure reuses the stored `command_id`, and the backend replays its original receipt.
+- If the page is refreshed mid-request, the home page replays the stored command ("Resuming your earlier request…") and then opens the session. A refresh never creates a second analysis.
+- Choosing a different ticket starts a new command.
+
+**What is shown.** The session page shows the project, ticket key, workflow state and session version. It also shows the ticket as the agent reviewed it: key, title, status, labels, last-updated time, the **reviewed version** (an opaque string), and the description and acceptance criteria. Those two are Atlassian Document Format; they are rendered as plain text content only (no HTML, no links), and unknown nodes keep their text. Unconfigured or unreadable acceptance-criteria fields are explained rather than shown as empty. While `ticket` is `null` (analysis just started), the page says it is loading the ticket and re-reads the session every 2 seconds. An older snapshot never replaces a newer one, and if a refresh fails the last good snapshot stays visible with a warning. Durable event polling comes in a later ticket.
+
+**Ownership and actions.** Ownership is enforced by the backend: it derives the user from the session cookie, and a session that is unknown or belongs to someone else returns the same `404 NOT_FOUND_OR_INACCESSIBLE`. The UI shows one message for both cases and never echoes the requested ID. Which actions are available (answer, revise, approve, revoke, re-analyze) comes only from the server's `actions` flags, listed as text ("available" or "not available now"). The browser does not infer permissions from the state or verdict. The action buttons arrive with later tickets and will read the same flags.
+
+**Errors.**
+
+| Situation | What the user sees |
+|---|---|
+| Empty or over-long key | Inline message under the field; nothing is sent. |
+| `INVALID_REQUEST` | "That ticket key is not valid", with an example. |
+| `NOT_FOUND_OR_INACCESSIBLE` on selection | "Not found, or you do not have access", with advice to check the key and project. The form keeps its values. |
+| `NOT_FOUND_OR_INACCESSIBLE` on a session URL | The same wording for sessions, and a link to review a different ticket. |
+| `UNAUTHENTICATED` | "Your sign-in has expired", plus how to recover. No mutating form is shown. |
+| 429 / 503 / network | The message and a retry control; for a create request, a note that retrying will not start a second analysis. |
 
 ## Mock mode
 
@@ -102,8 +139,11 @@ Contract files are the source of truth and are never copied. Changing the schema
 - **Next snapshot** steps through the scenario's ordered session snapshots, such as `analyzing`, `awaiting_clarification`, `proposal_ready`, `saving`, `updated`.
 - `errors` replays the contract's error responses (401, 503, 429 and the 409 cases) on each load or retry.
 - `no_projects` is synthetic: bootstrap succeeds with an empty project list, to exercise the empty state.
+- `expired_auth` is synthetic: bootstrap and every other request fail with the contract's 401 response.
+- Opening a ticket whose key starts with `MISSING-` returns a 404, as an unknown or inaccessible ticket would. Any session ID other than the scenario's own also returns 404.
+- The mock behaves like a durable backend: its snapshot position and the `command_id` receipts it has seen live in `sessionStorage`, so a refresh restores the same session and a replayed `command_id` is answered with `replayed: true` instead of starting a new analysis. A new analysis starts again at the first snapshot (`analyzing`; the ticket appears after **Next snapshot**).
 - Scenarios that have only POST or detail fixtures (`revocation`, `author_decision`, `document_read`, `reanalyze`) are not listed, because the shell cannot display them without a session snapshot. Later tickets add them through the commands they implement.
-- The mock does not implement commands: POSTs, idempotency, and version conflicts belong to the later tickets that add those actions.
+- Of the commands, the mock implements only session creation (with idempotency). Messages, revisions and approvals belong to the tickets that add those actions.
 
 ## Shell behavior
 
@@ -114,12 +154,15 @@ Contract files are the source of truth and are never copied. Changing the schema
 
 ## Tests
 
-`npm test` runs 59 tests:
+`npm test` runs 86 tests:
 
-- every contract fixture validates against its named schema definition (and a malformed payload is rejected);
-- the HTTP client sends the CSRF token only on POST, uses the cookie session, sends no `Authorization` header, generates a distinct `command_id` per action, and maps error responses, network failures, and contract violations;
-- the shell renders loading, empty, and error states, loads a named scenario, and opens a ticket using only the keyboard.
+- every contract fixture validates against its named schema definition, and malformed payloads are rejected;
+- the HTTP client sends the CSRF token only on POST, uses the cookie session, sends no `Authorization` header, passes the caller's `command_id` through unchanged, and maps error responses, network failures, and contract violations;
+- create-or-resume logic: selection validation; the command is cleared on a receipt or a definitive refusal and kept after a network failure or an expired sign-in; a retry reuses its `command_id`;
+- the session hook: load by ID, polling while analyzing, older snapshots ignored, last good snapshot kept after a failed refresh;
+- ADF rendering: markup in document text stays text; unknown nodes keep their text; links are not rendered;
+- the application: initial loading and empty state, ticket selection with the reviewed fields and version, keyboard-only use, invalid and unknown tickets, restoration after a refresh (same session, same backend position, no new command), replay of an unresolved create command, no leak for foreign session IDs, server-driven action availability, and expired authentication.
 
 ## Not done yet
 
-Assessment, evidence, question, proposal, approval, revision, and recovery screens; event polling and reconnect; command idempotency and retry persistence; stale-version handling. Those are the next frontend tickets. The Agent service does not exist yet, so live mode has been tested only against a fake `fetch`.
+Evidence, question, proposal, approval, revision, and recovery screens; durable event and message polling; idempotency for commands other than session creation; stale-version handling. Those are the next frontend tickets. The Agent service does not exist yet, so live mode has been tested only against a fake `fetch`.

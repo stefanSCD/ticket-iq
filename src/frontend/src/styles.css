@@ -41,3 +41,13 @@ button.link { background: none; border: none; padding: 0; color: var(--accent); 
 @keyframes spin { to { transform: rotate(360deg); } }
 .badge { display: inline-block; padding: 0.1rem 0.6rem; border-radius: 999px; border: 1px solid var(--border); font-size: 0.85rem; }
 .badge-blocked, .badge-failed { border-color: var(--danger); color: var(--danger); }
+.field-error { color: var(--danger); margin: 0.25rem 0; }
+.field-error p { margin: 0; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; margin: 0.5rem 0 1rem; }
+.facts dt { font-weight: 600; }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.adf p { margin: 0.25rem 0; }
+.adf pre { overflow-x: auto; padding: 0.5rem; border: 1px solid var(--border); border-radius: 6px; }
+.actions { list-style: none; padding: 0; margin: 0; }
+.actions li { padding: 0.15rem 0; }
+.actions li[data-allowed="false"] { color: var(--muted); }
