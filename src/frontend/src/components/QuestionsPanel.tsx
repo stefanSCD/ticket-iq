@@ -83,6 +83,7 @@ function QuestionCard({
       {q.status === "open" && (
         <MessageForm
           originKey={`answer:${q.id}`}
+          sessionVersion={session.version}
           label={`Your answer to: ${q.text}`}
           submitLabel="Send answer"
           help="Sent exactly as written. This records your answer; it does not approve or save anything."

@@ -7,6 +7,7 @@ import { unsupportedNodes } from "../session/adf";
 import { useCitationOutcomes, type CitationOutcome } from "../session/useCitation";
 import { useProposals } from "../session/useProposals";
 import { AdfView } from "./AdfView";
+import { ApprovalControls } from "./ApprovalControls";
 import { CitationCard } from "./Evidence";
 import { MessageForm, type CommandApi } from "./MessageForm";
 import { LoadingState } from "./StateViews";
@@ -254,6 +255,9 @@ export function ProposalReview({
   if (!current && earlier.length === 0) return null;
   const approvability = current ? assessApprovability({ session, proposal: currentReady, messages, citations }) : null;
   const revising = !current && session.state === "analyzing";
+  // Once an approval exists the proposal is no longer being reviewed: "Save status" is the authority.
+  const stage = session.save?.stage;
+  const approved = session.state === "saving" || session.state === "updated" || session.state === "complete" || stage === "queued" || stage === "in_progress" || stage === "reporting_pending" || stage === "unknown" || stage === "succeeded";
 
   return (
     <section aria-labelledby="proposal-heading" className="card">
@@ -274,25 +278,35 @@ export function ProposalReview({
       )}
       {currentReady && (
         <>
-          <ProposalView client={client} session={session} response={currentReady} messages={messages} citations={citations} approvability={approvability} obsolete={currentReady.status !== "current"} />
-          <h3>Request a revision</h3>
-          <MessageForm
-            originKey="revision"
-            label="What should change?"
-            help="Describe the change in your own words. The agent writes a new proposal and this one becomes obsolete. This does not approve or save anything."
-            submitLabel="Request revision"
-            makeDraft={(text) => ({
-              action: "request_revision",
-              sessionId: session.session_id,
-              expectedVersion: session.version,
-              proposalId: currentReady.proposal.proposal_id,
-              text,
-            })}
-            command={command}
-            allowed={session.actions.can_request_revision && currentReady.status === "current"}
-            blockedReason={revisionBlockedReason(session)}
-            uncertain={uncertain}
-          />
+          <ProposalView client={client} session={session} response={currentReady} messages={messages} citations={citations} approvability={approved ? null : approvability} obsolete={currentReady.status !== "current"} />
+          {approved ? (
+            <p className="muted">This proposal was approved. What happened to it is shown under "Save status"; it cannot be revised or approved again from here.</p>
+          ) : (
+            <>
+              {session.state === "proposal_ready" && approvability && (
+                <ApprovalControls session={session} response={currentReady} approvability={approvability} command={command} uncertain={uncertain} />
+              )}
+              <h3>Request a revision</h3>
+              <MessageForm
+                originKey="revision"
+                sessionVersion={session.version}
+                label="What should change?"
+                help="Describe the change in your own words. The agent writes a new proposal and this one becomes obsolete. This does not approve or save anything."
+                submitLabel="Request revision"
+                makeDraft={(text) => ({
+                  action: "request_revision",
+                  sessionId: session.session_id,
+                  expectedVersion: session.version,
+                  proposalId: currentReady.proposal.proposal_id,
+                  text,
+                })}
+                command={command}
+                allowed={session.actions.can_request_revision && currentReady.status === "current"}
+                blockedReason={revisionBlockedReason(session)}
+                uncertain={uncertain}
+              />
+            </>
+          )}
         </>
       )}
 

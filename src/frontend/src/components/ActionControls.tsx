@@ -12,7 +12,7 @@ import type { CommandApi } from "./MessageForm";
  */
 export function ActionControlsView({ command, session, uncertain }: { command: CommandApi; session: SessionView; uncertain: boolean }) {
   const { state, run, retry, pending, origin } = command;
-  const canReanalyze = session.actions.can_reanalyze && !uncertain && !pending;
+  const canReanalyze = session.actions.can_reanalyze && !uncertain && !pending && !command.alreadyAccepted(session.version);
   const showStatus = origin === null || origin === "controls";
 
   return (

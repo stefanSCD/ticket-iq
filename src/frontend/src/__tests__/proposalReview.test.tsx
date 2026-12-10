@@ -55,11 +55,11 @@ describe("exact review", () => {
     expect(document.activeElement!.querySelector("figure")).not.toBeNull();
   });
 
-  it("presents an eligible proposal as eligible, and says that approving is separate", async () => {
+  it("presents an eligible proposal as eligible, and says that approving is a separate action", async () => {
     show("refinement", REFINEMENT_PROPOSAL);
     const note = await screen.findByText("Eligible for approval.");
     expect(note.closest("div")).toHaveTextContent("Nothing has been approved or saved yet");
-    expect(screen.queryByRole("button", { name: /approve/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve and save" })).toBeEnabled();
   });
 
   it("shows a citation found by a document read like a search citation", async () => {

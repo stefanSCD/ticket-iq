@@ -38,7 +38,9 @@ export function useCommand(client: AgentClient, sessionId: string, onSettled: ()
       busy.current = true;
       setState({ status: "sending" });
       try {
-        apply(await p);
+        const outcome = await p;
+        apply(outcome);
+        return outcome;
       } finally {
         busy.current = false;
       }
@@ -49,25 +51,29 @@ export function useCommand(client: AgentClient, sessionId: string, onSettled: ()
   /** Start a deliberate action. A double click or re-submit reuses the stored command_id. */
   const run = useCallback(
     async (draft: CommandDraft) => {
-      if (busy.current) return;
+      if (busy.current) return undefined;
       let command;
       try {
         command = prepareCommand(draft);
       } catch (e) {
-        if (e instanceof PendingCommandError) return setState({ status: "unconfirmed", error: null });
+        if (e instanceof PendingCommandError) {
+          setState({ status: "unconfirmed", error: null });
+          return undefined;
+        }
         throw e;
       }
-      await track(deliver(client, command));
+      return track(deliver(client, command));
     },
     [client, track],
   );
 
   /** Retry the stored command, unchanged. */
   const retry = useCallback(async () => {
-    if (busy.current) return;
+    if (busy.current) return undefined;
     const p = resumeCommand(client, sessionId);
-    if (p) await track(p);
-    else setState({ status: "idle" });
+    if (p) return track(p);
+    setState({ status: "idle" });
+    return undefined;
   }, [client, sessionId, track]);
 
   useEffect(() => {

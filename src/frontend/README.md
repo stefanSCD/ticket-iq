@@ -36,7 +36,7 @@ Implemented so far:
 
 - **FE-05:** exact proposal review (original beside replacement for every field), requirement provenance, revision requests, and the rule for when a proposal may be presented as approvable.
 
-The approval, revoke and recovery screens are separate tickets.
+- **FE-06:** the explicit "Approve and save" action, revocation, and the save lifecycle: queued, in progress, audit pending, saved, not saved, unknown outcome, recovery pending, recovered results, evidence refresh.
 
 ## Stack decision
 
@@ -113,6 +113,7 @@ src/api/errorText.ts            actionable wording per error code and context
 src/session/questions.ts        open/answered/superseded/follow-up classification and message validation
 src/session/useCitation.ts      loads stored citations; 404 means unavailable
 src/session/useCommandApi.ts    one command runner per session, with the control that started it
+src/session/saveStatus.ts       the save lifecycle as distinct, labeled states
 src/session/proposal.ts         field changes, preview check, provenance resolution, approvability rules
 src/session/adf.ts              supported ADF nodes, unsupported-node detection, structural equality
 src/session/useProposals.ts     loads the current and earlier proposals and keeps their status fresh
@@ -225,6 +226,34 @@ While sources are still loading the page says "Checking the sources…". This ti
 
 **Mock scenarios** for these views: `changed_decision` (the contract's proposal-001 with the email decision, then proposal-002 after the author's SMS revision), `document_read_proposal` (a requirement supported by a document-read citation next to a search citation), `rich_text_proposal` (every supported rich-text node, a changed title, a cleared field), `unsupported_proposal` (an embedded media node) and `non_ready_proposal` (a draft under an assessment that is not ready). The mock returns a stored `current` proposal as `superseded` or `invalidated` once the session has moved on, as the backend would.
 
+## Approval, save results and blocked states (FE-06)
+
+**Approving** (`ApprovalControls`). The "Approve and save" section names the ticket and the exact proposal (ID and time) and sends only `{proposal_id, expected_session_version}`; the backend loads the immutable proposal itself. The button is enabled only when `assessApprovability` accepts the proposal, the session is `proposal_ready`, the connection is not uncertain and no command is unresolved. Nothing else sends an approval: answers, comments and revision requests are different commands, and the page says so. Refusals are worded by what was and was not done (`api/errorText.ts`, contexts `approval` and `revocation`): a stale session, a replaced proposal, a proposal the server will not accept (422), a save blocked on the same ticket, an invalid state. After a refusal the page asks the server what changed, and the user may decide again, which is a new command.
+
+**No duplicate commands.** The command goes through the persisted command layer (FE-03), so it has a stable ID: a retry after a lost response, or a refresh, replays the same approval ("checking again repeats the same approval, not a new one"). In addition, `useCommandApi` remembers which session versions already had a command accepted. Once the backend accepted a command based on version N the session has moved past N, so any further command based on N is ignored, and the control is disabled. That closes the gap between the acceptance and the arrival of the new snapshot, where a quick second click would otherwise create a second command.
+
+**Save lifecycle** (`SaveStatus`, `session/saveStatus.ts`). One panel shows the backend's `save` summary and nothing else. Every state has its own title, wording and next step:
+
+| State | Shown as | Next step |
+|---|---|---|
+| `queued` | Approval recorded; nothing written yet | Revoke, if the server allows |
+| `in_progress` | Saving; revoking cannot promise to cancel | Wait |
+| `reporting_pending` | Jira confirmed, **not final**; the verified update is labeled "not final yet" | Wait; never save again |
+| `succeeded` and session `updated` | **Saved**, final, with the verified ticket key, changed fields and new version | None |
+| `failed` | **Not saved**, with the server's message | Re-run the analysis; the old save is never retried |
+| `unknown` with `SAVE_OUTCOME_UNKNOWN` | **Outcome unknown**: neither saved nor failed; the session is frozen | Wait for an operator; no retry |
+| `unknown` with `RECOVERY_PENDING` | **Recovery in progress**: records are being synchronized; still blocked, not final | Wait |
+| `revoked`, `expired` | Nothing was written | A new, explicit approval, if still wanted |
+| no save, `EVIDENCE_REFRESH_REQUIRED` | **Evidence needs another look**: not a save problem | Re-run the analysis |
+
+"Saved" appears only when both the save stage is `succeeded` and the session is `updated`. A recovered result is told apart from an ordinary one by remembering, in this tab's `sessionStorage` (identifiers only), that the operation was seen unresolved; a page opened fresh on a recovered session shows the ordinary wording of the server's data. Recovered non-application ("Not saved: recovery verified that nothing was written") has no retry and no approve button; the old proposal is gone, so the way forward is to re-run the analysis, then review a new proposal and approve it. `ProgressPanel` no longer repeats save errors that this panel explains.
+
+**Freezes and guards.** The session owning an unknown or recovery-pending save is described as frozen, and every mutating control is disabled because the server's flags are off; nothing here re-enables them. In another session on the same ticket the backend turns `can_approve` off while the guard exists: the page then says approval is disabled and may be waiting on a save or recovery elsewhere, and re-enables approval only when the server does.
+
+**Revoking.** The button follows `can_revoke`. If the write is already authorized, the server answers `APPROVAL_IN_PROGRESS` and the page says cancelling is not confirmed and must not be assumed; the status keeps showing the save.
+
+**Mock scenarios**: the contract's `refinement` (queued, audit pending, updated), `unknown_outcome`, `recovery_success`, `recovery_not_applied` and `evidence_refresh`, plus `other_session_guard`, `revocation_flow` and `save_in_progress`. The mock refuses to revoke while the save is `in_progress`.
+
 ## Mock mode
 
 `npm run dev:mock` needs no running service. It reads the named scenarios in `src/contracts/frontend-agent/examples.json` (`refinement`, `revision`, `conflicting_evidence`, `insufficient_evidence`, `unknown_outcome`, `recovery_success`, `evidence_refresh` and others) and validates every payload before returning it. Choose a scenario with the picker or `?scenario=<name>`, for example `/?scenario=conflicting_evidence`.
@@ -257,8 +286,9 @@ While sources are still loading the page says "Checking the sources…". This ti
 - **commands** (`commands.test.ts`): stable IDs for repeated actions, refusal of a different action while one is pending, lost responses with refresh and replay (one save), identical retries, replay after the version moved, kept vs. forgotten outcomes, stale conflicts never resent;
 - **assessment views** (`assessment.test.tsx`, `questions.test.ts`, `extraScenarios.test.ts`): all three verdict explanations, missing context vs. open decision, both sides of conflicting documentation, document-read citations, empty and unavailable citations, exact text sent and shown, follow-up and superseded questions, author decisions in comments, disabled actions, validation and refusal feedback, unconfirmed answers, keyboard-only use, and schema validation of every new fixture;
 - **proposal review** (`proposal.test.ts`, `proposalReview.test.tsx`): original and replacement per field, cleared and added fields, rich text kept, sources linked to citations and exact author messages, document-read provenance, a changed author decision, revision requests with the exact text, obsolete proposals, and every refusal rule of `assessApprovability` (non-ready, unsupported content, mismatched preview, unreadable or invalid sources);
+- **approval and save** (`approval.test.tsx`): the approval names the proposal and sends only its ID and the version, a double click and a lost response create one command, a refresh replays the same one, comments never approve, keyboard use, every refusal wording, approval disabled by flags, non-ready, unsupported content and uncertainty, each lifecycle state (including "audit pending is not saved", unknown outcome, recovery pending, recovered success and non-application, evidence refresh), revocation and its race with an authorized write;
 - **components and application**: action flags, uncertainty lock, lost response and refresh replay, stale browser tab, failed/unknown/blocked progress display, ADF rendering, ticket selection, restoration, ownership and expired sign-in.
 
 ## Not done yet
 
-The approve, revoke and recovery screens (the command layer they need is in place). There is no text-level diff inside a changed field: the original and the replacement are shown side by side. Those are the next frontend tickets. The Agent service does not exist yet, so live mode has been tested only against a fake `fetch`.
+Nothing else in the frontend scope is open. There is no text-level diff inside a changed field: the original and the replacement are shown side by side. Those are the next frontend tickets. The Agent service does not exist yet, so live mode has been tested only against a fake `fetch`.

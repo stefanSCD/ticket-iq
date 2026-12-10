@@ -305,5 +305,41 @@ const notReady: MockFixture[] = [
   page(NOTREADY, trail(3)),
 ];
 
-export const extraFixtures: MockFixture[] = [...ambiguous, ...missing, ...empty, ...decision, ...changed, ...docRead, ...rich, ...unsupported, ...notReady];
-export const EXTRA_SCENARIOS = [AMB, MISSING, EMPTY, DECISION, CHANGED, DOCREAD, RICH, UNSUPPORTED, NOTREADY];
+// ---- Approval, save results and blocked states (FE-06) ------------------------------------------
+
+const saveOf = (stage: NonNullable<SessionView["save"]>["stage"]): NonNullable<SessionView["save"]> => ({
+  approval_id: "approval-001",
+  operation_id: "save-001",
+  stage,
+  expires_at: "2026-11-09T10:34:00Z",
+  verified_update: null,
+  error: null,
+});
+const none = { can_send_message: false, can_request_revision: false, can_approve: false, can_revoke: false, can_reanalyze: false };
+const PROPOSAL_ID = "proposal-001";
+
+// 10. The same ticket is being saved or reconciled by another session: the backend turns approval off here.
+const GUARD = "other_session_guard";
+const guard: MockFixture[] = [
+  readySnapshot(GUARD, "Approval disabled by a save guard held elsewhere", PROPOSAL_ID, { actions: { ...ready.actions, can_approve: false } }),
+  page(GUARD, trail(3)),
+];
+
+// 11. Approve, then revoke before the worker starts: nothing is written and approving again is a new, explicit act.
+const REVOKE = "revocation_flow";
+const revocation: MockFixture[] = [
+  readySnapshot(REVOKE, "Ready to approve", PROPOSAL_ID),
+  readySnapshot(REVOKE, "Approval queued", PROPOSAL_ID, { version: 5, state: "saving", save: saveOf("queued"), actions: { ...none, can_revoke: true } }),
+  readySnapshot(REVOKE, "Revoked before dispatch", PROPOSAL_ID, { version: 6, state: "proposal_ready", save: saveOf("revoked"), actions: { ...ready.actions, can_revoke: false } }),
+  page(REVOKE, trail(3)),
+];
+
+// 12. The write is already authorized: revoking cannot cancel it, and the page must not claim it did.
+const INPROGRESS = "save_in_progress";
+const inProgress: MockFixture[] = [
+  readySnapshot(INPROGRESS, "Save in progress", PROPOSAL_ID, { version: 6, state: "saving", save: saveOf("in_progress"), actions: { ...none, can_revoke: true } }),
+  page(INPROGRESS, trail(3)),
+];
+
+export const extraFixtures: MockFixture[] = [...ambiguous, ...missing, ...empty, ...decision, ...changed, ...docRead, ...rich, ...unsupported, ...notReady, ...guard, ...revocation, ...inProgress];
+export const EXTRA_SCENARIOS = [AMB, MISSING, EMPTY, DECISION, CHANGED, DOCREAD, RICH, UNSUPPORTED, NOTREADY, GUARD, REVOKE, INPROGRESS];

@@ -15,6 +15,8 @@ export interface CommandApi {
   retry: () => Promise<void>;
   pending: boolean;
   origin: string | null;
+  /** A command based on this session version was already accepted, so the session has moved on. */
+  alreadyAccepted: (version: number) => boolean;
 }
 
 /**
@@ -26,6 +28,7 @@ export interface CommandApi {
  */
 export function MessageForm({
   originKey,
+  sessionVersion,
   label,
   help,
   submitLabel,
@@ -36,6 +39,8 @@ export function MessageForm({
   uncertain,
 }: {
   originKey: string;
+  /** The session version the form's command would be based on. */
+  sessionVersion?: number;
   label: string;
   help?: string;
   submitLabel: string;
@@ -61,7 +66,7 @@ export function MessageForm({
   }, [mine, status]);
 
   const problem = messageProblem(text);
-  const disabled = !allowed || uncertain || command.pending;
+  const disabled = !allowed || uncertain || command.pending || (sessionVersion !== undefined && command.alreadyAccepted(sessionVersion));
   const reason = !allowed
     ? blockedReason
     : uncertain

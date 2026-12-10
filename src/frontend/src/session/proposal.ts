@@ -101,7 +101,7 @@ export function assessApprovability(input: {
     if (a.questions.some((q) => q.state === "open")) reasons.push("Questions are still open.");
     if (a.blocking_reasons.length > 0) reasons.push("The assessment still lists blocking reasons.");
   }
-  if (!session.actions.can_approve) reasons.push("The server does not allow approval right now.");
+  if (!session.actions.can_approve) reasons.push("The server does not allow approval right now. A save on the same ticket may be in progress or waiting for recovery in another session; this page enables approval again when that is over.");
   if (session.ticket && session.ticket.version !== p.ticket_version) reasons.push("The ticket has changed since this proposal was written.");
 
   const mismatched = previewMismatches(p);
