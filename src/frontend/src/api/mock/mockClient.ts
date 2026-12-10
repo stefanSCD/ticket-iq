@@ -10,18 +10,10 @@ import type {
   SessionResponse,
 } from "../generated/contract";
 import { parseAs } from "../validate";
+import { extraFixtures, type MockFixture as Fixture } from "./extraScenarios";
 
-interface Fixture {
-  name: string;
-  scenario?: string;
-  method: string;
-  route?: string;
-  schema: string;
-  http_status?: number;
-  payload: unknown;
-}
-
-const fixtures = (bundle as { examples: Fixture[] }).examples;
+// The contract's examples plus mock-only conversations for the assessment and clarification views.
+const fixtures: Fixture[] = [...(bundle as { examples: Fixture[] }).examples, ...extraFixtures];
 
 /** Scenario that is not a contract fixture group: bootstrap succeeds with no projects. */
 export const EMPTY_SCENARIO = "no_projects";
